@@ -4,6 +4,7 @@
 
 from . import env_setup  # noqa: F401
 from . import 邮箱  # noqa: F401
+from . import 通知  # noqa: F401
 from . import web_panel  # noqa: F401
 
 __plugin_meta__ = {
