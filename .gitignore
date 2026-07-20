@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+.cli/
+.home/
+users/
+users.json
+data/
+admins.txt
+*.exe

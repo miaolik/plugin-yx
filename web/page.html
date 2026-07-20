@@ -1,0 +1,386 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Agently 邮箱管理</title>
+<style>
+  :root { --bg:#f6f7fb; --card:#fff; --border:#e4e7ee; --text:#26314d; --muted:#7a86a3; --primary:#4f6ef7; --danger:#e5484d; --ok:#2fb344; }
+  * { box-sizing:border-box; margin:0; padding:0; }
+  body { font-family:-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif; background:var(--bg); color:var(--text); padding:16px; font-size:14px; }
+  h2 { font-size:18px; margin-bottom:12px; }
+  .tabs { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:16px; }
+  .tabs button { padding:8px 16px; border:1px solid var(--border); background:var(--card); border-radius:8px; cursor:pointer; font-size:14px; color:var(--text); }
+  .tabs button.active { background:var(--primary); border-color:var(--primary); color:#fff; }
+  .card { background:var(--card); border:1px solid var(--border); border-radius:10px; padding:16px; margin-bottom:16px; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:10px; }
+  input, select, textarea { padding:7px 10px; border:1px solid var(--border); border-radius:7px; font-size:13px; color:var(--text); background:#fff; }
+  input:focus, select:focus, textarea:focus { outline:none; border-color:var(--primary); }
+  textarea { width:100%; min-height:110px; font-family:inherit; resize:vertical; }
+  .btn { padding:7px 14px; border:none; border-radius:7px; background:var(--primary); color:#fff; cursor:pointer; font-size:13px; }
+  .btn.sm { padding:4px 9px; font-size:12px; }
+  .btn.gray { background:#8b96b3; }
+  .btn.red { background:var(--danger); }
+  .btn.green { background:var(--ok); }
+  .btn:disabled { opacity:.5; cursor:not-allowed; }
+  table { width:100%; border-collapse:collapse; margin-top:8px; }
+  th, td { text-align:left; padding:8px 10px; border-bottom:1px solid var(--border); font-size:13px; vertical-align:top; word-break:break-all; }
+  th { color:var(--muted); font-weight:600; white-space:nowrap; }
+  tr.clickable { cursor:pointer; }
+  tr.clickable:hover { background:#f4f6fd; }
+  .muted { color:var(--muted); font-size:12px; }
+  .mailbody { background:#f9fafc; border:1px solid var(--border); border-radius:8px; padding:14px; font-size:13px; white-space:pre-wrap; word-break:break-all; max-height:480px; overflow:auto; margin-top:8px; line-height:1.7; }
+  .toast { position:fixed; top:16px; right:16px; padding:10px 16px; border-radius:8px; color:#fff; z-index:99; display:none; max-width:60%; }
+  .badge { display:inline-block; padding:2px 8px; border-radius:10px; font-size:12px; }
+  .badge.on { background:#e2f7e6; color:var(--ok); }
+  .badge.off { background:#f2f3f7; color:var(--muted); }
+  label { font-size:13px; color:var(--muted); display:block; margin-bottom:4px; }
+  .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+  .hidden { display:none; }
+  .authlink { word-break:break-all; background:#eef1fd; border-radius:8px; padding:10px; margin-top:8px; font-size:13px; }
+  @media (max-width:640px) { .grid2 { grid-template-columns:1fr; } }
+</style>
+</head>
+<body>
+<div class="toast" id="toast"></div>
+<h2>📮 Agently 邮箱管理</h2>
+<div class="row" style="margin-bottom:10px">
+  <label style="margin:0">当前账号：</label>
+  <select id="acct-select" onchange="switchAccount(this.value)"><option value="">（单账号模式）</option></select>
+  <span id="acct-status" class="badge off">未知</span>
+  <span class="muted">所有操作作用在当前账号；在「账号管理」页新建槽位与授权登录</span>
+</div>
+<div class="tabs">
+  <button data-tab="mails" class="active">邮件列表</button>
+  <button data-tab="compose">发邮件</button>
+  <button data-tab="search">搜索</button>
+  <button data-tab="accounts">账号管理</button>
+  <button data-tab="settings">管理员与设置</button>
+</div>
+
+<!-- 邮件列表 -->
+<div id="tab-mails">
+  <div class="card">
+    <div class="row">
+      <select id="mail-folder">
+        <option value="inbox">收件箱</option>
+        <option value="sent">已发送</option>
+        <option value="trash">回收站</option>
+        <option value="spam">垃圾邮件</option>
+      </select>
+      <input id="mail-count" type="number" value="10" min="1" max="50" style="width:80px">
+      <button class="btn" onclick="loadMails()">刷新列表</button>
+      <span class="muted">点击某封邮件查看详情与回复</span>
+    </div>
+    <table>
+      <thead><tr><th></th><th>主题</th><th>发件人</th><th>时间</th></tr></thead>
+      <tbody id="mail-rows"><tr><td colspan="4" class="muted">尚未加载</td></tr></tbody>
+    </table>
+  </div>
+  <div class="card hidden" id="mail-detail-card">
+    <div class="row">
+      <b id="mail-subject"></b>
+      <button class="btn sm gray" onclick="hideDetail()">收起</button>
+    </div>
+    <div class="muted" id="mail-meta"></div>
+    <div class="mailbody" id="mail-body"></div>
+    <div class="row" style="margin-top:12px">
+      <textarea id="reply-body" placeholder="回复内容（支持 HTML）" style="flex:1;min-height:70px"></textarea>
+    </div>
+    <div class="row">
+      <label style="margin:0"><input type="checkbox" id="reply-all" style="width:auto"> 回复全部</label>
+      <button class="btn green" onclick="sendReply()">发送回复</button>
+    </div>
+  </div>
+</div>
+
+<!-- 发邮件 -->
+<div id="tab-compose" class="hidden">
+  <div class="card">
+    <div class="grid2">
+      <div><label>收件人（多个用逗号分隔）</label><input id="c-to" style="width:100%" placeholder="a@x.com, b@x.com"></div>
+      <div><label>主题</label><input id="c-subject" style="width:100%"></div>
+      <div><label>抄送</label><input id="c-cc" style="width:100%"></div>
+      <div><label>密送</label><input id="c-bcc" style="width:100%"></div>
+    </div>
+    <label style="margin-top:10px">正文（支持 HTML 富文本，自动识别）</label>
+    <textarea id="c-body"></textarea>
+    <div class="row" style="margin-top:10px">
+      <button class="btn green" onclick="sendMail()" id="send-btn">发送邮件</button>
+      <span class="muted">发送经过两段式确认，由后台自动完成</span>
+    </div>
+  </div>
+</div>
+
+<!-- 搜索 -->
+<div id="tab-search" class="hidden">
+  <div class="card">
+    <div class="row">
+      <input id="s-q" placeholder="关键词（搜索主题与正文）" style="flex:1" onkeydown="if(event.key==='Enter')doSearch()">
+      <input id="s-count" type="number" value="10" min="1" max="50" style="width:80px">
+      <button class="btn" onclick="doSearch()">搜索</button>
+    </div>
+    <table>
+      <thead><tr><th></th><th>主题</th><th>发件人</th><th>时间</th></tr></thead>
+      <tbody id="search-rows"><tr><td colspan="4" class="muted">输入关键词开始搜索</td></tr></tbody>
+    </table>
+  </div>
+</div>
+
+<!-- 账号管理 -->
+<div id="tab-accounts" class="hidden">
+  <div class="card">
+    <div class="row">
+      <input id="new-acct" placeholder="新槽位名称（如：主邮箱）">
+      <button class="btn" onclick="addAccount()">新建槽位</button>
+      <span class="muted">每个槽位独立保存一份登录态，最多 20 个</span>
+    </div>
+    <table>
+      <thead><tr><th>槽位</th><th>状态</th><th>邮箱</th><th>操作</th></tr></thead>
+      <tbody id="acct-rows"><tr><td colspan="4" class="muted">加载中…</td></tr></tbody>
+    </table>
+    <div class="authlink hidden" id="auth-link-box"></div>
+  </div>
+</div>
+
+<!-- 管理员与设置 -->
+<div id="tab-settings" class="hidden">
+  <div class="card">
+    <b>插件管理员</b>
+    <p class="muted" style="margin:6px 0">一行一个用户ID，只有列表中的用户能使用邮箱聊天指令</p>
+    <textarea id="admins-text" style="min-height:120px;font-family:Consolas,Menlo,monospace"></textarea>
+    <div class="row" style="margin-top:8px"><button class="btn" onclick="saveAdmins()">保存管理员</button></div>
+  </div>
+  <div class="card">
+    <b>常规设置</b>
+    <div class="row" style="margin-top:10px">
+      <label style="margin:0">邮件列表默认条数：</label>
+      <input id="cfg-limit" type="number" min="1" max="50" style="width:80px">
+      <button class="btn" onclick="saveConfig()">保存设置</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const API = "/api/ext/agentlymail";
+let CUR_USER = "";
+
+function toast(msg, ok=true){
+  const t = document.getElementById("toast");
+  t.textContent = msg; t.style.background = ok ? "#2fb344" : "#e5484d"; t.style.display = "block";
+  clearTimeout(t._h); t._h = setTimeout(()=>t.style.display="none", 3500);
+}
+async function post(path, data={}){
+  const r = await fetch(API+path, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({...data, user: CUR_USER})});
+  return await r.json();
+}
+async function get(path){ const r = await fetch(API+path); return await r.json(); }
+function esc(s){ return String(s??"").replace(/[&<>"]/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c])); }
+
+document.querySelectorAll(".tabs button").forEach(b=>{
+  b.onclick = ()=>{
+    document.querySelectorAll(".tabs button").forEach(x=>x.classList.remove("active"));
+    b.classList.add("active");
+    ["mails","compose","search","accounts","settings"].forEach(t=>{
+      document.getElementById("tab-"+t).classList.toggle("hidden", t!==b.dataset.tab);
+    });
+    if(b.dataset.tab==="accounts") loadAccounts();
+    if(b.dataset.tab==="settings") loadSettings();
+  };
+});
+
+/* ===== 账号 ===== */
+async function loadUsers(){
+  const res = await get("/users");
+  const d = res.data||{}; CUR_USER = d.current||"";
+  const sel = document.getElementById("acct-select");
+  sel.innerHTML = "";
+  if(!(d.users||[]).length){ sel.innerHTML = '<option value="">（单账号模式）</option>'; }
+  (d.users||[]).forEach(u=>{
+    const o = document.createElement("option");
+    o.value = u; o.textContent = u + (d.emails&&d.emails[u] ? `（${d.emails[u]}）` : "");
+    if(u===d.current) o.selected = true;
+    sel.appendChild(o);
+  });
+  refreshTopStatus();
+}
+async function refreshTopStatus(){
+  const el = document.getElementById("acct-status");
+  el.textContent = "查询中…"; el.className = "badge off";
+  try{
+    const res = await post("/users/status", {});
+    const st = res.data&&res.data.status||{};
+    if(st.logged_in){ el.textContent = "已登录" + (res.data.email?`：${res.data.email}`:""); el.className = "badge on"; }
+    else if(st.login_pending){ el.textContent = "授权进行中"; }
+    else { el.textContent = "未登录"; }
+  }catch(e){ el.textContent = "查询失败"; }
+}
+async function switchAccount(name){
+  if(!name){ CUR_USER=""; refreshTopStatus(); return; }
+  const res = await post("/users", {op:"switch", name});
+  toast(res.message||"", res.success);
+  await loadUsers();
+}
+async function loadAccounts(){
+  const res = await get("/users");
+  const d = res.data||{};
+  const tb = document.getElementById("acct-rows");
+  if(!(d.users||[]).length){ tb.innerHTML = '<tr><td colspan="4" class="muted">暂无槽位，先在上方新建（也可不建槽位以单账号模式使用）</td></tr>'; return; }
+  tb.innerHTML = d.users.map(u=>`<tr>
+    <td>${u===d.current?"👉 ":""}<b>${esc(u)}</b></td>
+    <td id="st-${esc(u)}"><span class="muted">…</span></td>
+    <td id="em-${esc(u)}">${esc(d.emails&&d.emails[u]||"")}</td>
+    <td>
+      <button class="btn sm" onclick="authAccount('${esc(u)}')">授权登录</button>
+      <button class="btn sm gray" onclick="switchAccount('${esc(u)}')">设为当前</button>
+      <button class="btn sm gray" onclick="logoutAccount('${esc(u)}')">退出</button>
+      <button class="btn sm red" onclick="delAccount('${esc(u)}')">删除</button>
+    </td></tr>`).join("");
+  for(const u of d.users){
+    post("/users/status", {user:u}).then(res=>{
+      const st = res.data&&res.data.status||{};
+      const cell = document.getElementById("st-"+u);
+      if(cell) cell.innerHTML = st.logged_in ? '<span class="badge on">已登录</span>' : (st.login_pending ? '<span class="badge off">授权中</span>' : '<span class="badge off">未登录</span>');
+      const em = document.getElementById("em-"+u);
+      if(em && res.data && res.data.email) em.textContent = res.data.email;
+    });
+  }
+}
+async function addAccount(){
+  const name = document.getElementById("new-acct").value.trim();
+  if(!name) return toast("请输入槽位名称", false);
+  const res = await post("/users", {op:"add", name});
+  toast(res.message||"", res.success);
+  if(res.success){ document.getElementById("new-acct").value=""; await loadUsers(); loadAccounts(); }
+}
+async function delAccount(name){
+  if(!confirm(`确定删除槽位「${name}」？其登录态会一并清除`)) return;
+  const res = await post("/users", {op:"delete", name});
+  toast(res.message||"", res.success);
+  await loadUsers(); loadAccounts();
+}
+async function authAccount(name){
+  const box = document.getElementById("auth-link-box");
+  box.classList.remove("hidden"); box.textContent = `正在为「${name}」获取授权链接…`;
+  const res = await fetch(API+"/auth/login", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({user:name})}).then(r=>r.json());
+  if(res.success && res.url){
+    box.innerHTML = `槽位「${esc(name)}」授权链接（5 分钟内有效，打开并完成授权后点右侧刷新）：<br>
+      <a href="${esc(res.url)}" target="_blank">${esc(res.url)}</a>
+      <button class="btn sm" style="margin-left:8px" onclick="loadAccounts();refreshTopStatus()">我已完成授权，刷新状态</button>`;
+  } else {
+    box.textContent = "获取授权链接失败：" + (res.message||"未知错误");
+  }
+}
+async function logoutAccount(name){
+  const res = await fetch(API+"/auth/logout", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({user:name})}).then(r=>r.json());
+  toast(res.message||"", res.success);
+  loadAccounts(); refreshTopStatus();
+}
+
+/* ===== 邮件列表 / 详情 ===== */
+function pickMsgs(data){
+  const p = data&&data.data ? data.data : (data||{});
+  return p.messages || p.items || p.list || [];
+}
+function sender(m){
+  let f = m.from || m.sender || "";
+  if(typeof f === "object" && f) f = f.email || f.address || f.name || "";
+  return f;
+}
+function rowsHtml(msgs, clickable=true){
+  if(!msgs.length) return '<tr><td colspan="4" class="muted">（没有邮件）</td></tr>';
+  return msgs.map(m=>{
+    const id = m.message_id || m.id || "";
+    const unread = (m.is_unread||m.unread) ? "🔵" : "⚪";
+    return `<tr class="${clickable?"clickable":""}" onclick="openMail('${esc(id)}')">
+      <td>${unread}</td><td>${esc(m.subject||"(无主题)")}</td>
+      <td>${esc(sender(m))}</td><td class="muted">${esc(String(m.date||m.time||m.received_at||"").slice(0,19))}</td></tr>`;
+  }).join("");
+}
+async function loadMails(){
+  const tb = document.getElementById("mail-rows");
+  tb.innerHTML = '<tr><td colspan="4" class="muted">加载中…</td></tr>';
+  const res = await post("/list", {count: +document.getElementById("mail-count").value||10, folder: document.getElementById("mail-folder").value});
+  if(!res.success){ tb.innerHTML = `<tr><td colspan="4" class="muted">加载失败：${esc(res.message||"")}</td></tr>`; return; }
+  tb.innerHTML = rowsHtml(pickMsgs(res.data));
+}
+let CUR_MAIL_ID = "";
+async function openMail(id){
+  if(!id) return;
+  CUR_MAIL_ID = id;
+  const card = document.getElementById("mail-detail-card");
+  card.classList.remove("hidden");
+  document.getElementById("mail-subject").textContent = "加载中…";
+  document.getElementById("mail-meta").textContent = ""; document.getElementById("mail-body").textContent = "";
+  const res = await post("/read", {id});
+  if(!res.success){ document.getElementById("mail-subject").textContent = "读取失败：" + (res.message||""); return; }
+  const p = res.data&&res.data.data ? res.data.data : res.data||{};
+  const m = p.message || p;
+  document.getElementById("mail-subject").textContent = m.subject || "(无主题)";
+  let to = m.to||[]; if(Array.isArray(to)) to = to.map(x=>typeof x==="object"?(x.email||x.address||""):x).join(", ");
+  document.getElementById("mail-meta").textContent = `发件人：${sender(m)}　收件人：${to}　时间：${m.date||m.time||""}　ID：${CUR_MAIL_ID}`;
+  let body = m.body || m.text || m.content || "";
+  if(typeof body === "object" && body) body = body.text || body.plain || body.html || "";
+  document.getElementById("mail-body").textContent = String(body).replace(/<[^>]+>/g, "");
+  card.scrollIntoView({behavior:"smooth"});
+}
+function hideDetail(){ document.getElementById("mail-detail-card").classList.add("hidden"); }
+async function sendReply(){
+  const body = document.getElementById("reply-body").value.trim();
+  if(!CUR_MAIL_ID || !body) return toast("请先打开邮件并填写回复内容", false);
+  const res = await post("/reply", {id: CUR_MAIL_ID, body, reply_all: document.getElementById("reply-all").checked});
+  toast(res.message||"", res.success);
+  if(res.success) document.getElementById("reply-body").value = "";
+}
+
+/* ===== 发邮件 ===== */
+async function sendMail(){
+  const btn = document.getElementById("send-btn");
+  const data = {
+    to: document.getElementById("c-to").value,
+    subject: document.getElementById("c-subject").value,
+    body: document.getElementById("c-body").value,
+    cc: document.getElementById("c-cc").value,
+    bcc: document.getElementById("c-bcc").value,
+  };
+  if(!data.to.trim()||!data.subject.trim()||!data.body.trim()) return toast("收件人、主题、正文不能为空", false);
+  btn.disabled = true;
+  try{
+    const res = await post("/send", data);
+    toast(res.message||"", res.success);
+    if(res.success){ ["c-to","c-subject","c-body","c-cc","c-bcc"].forEach(i=>document.getElementById(i).value=""); }
+  } finally { btn.disabled = false; }
+}
+
+/* ===== 搜索 ===== */
+async function doSearch(){
+  const q = document.getElementById("s-q").value.trim();
+  if(!q) return toast("请输入关键词", false);
+  const tb = document.getElementById("search-rows");
+  tb.innerHTML = '<tr><td colspan="4" class="muted">搜索中…</td></tr>';
+  const res = await post("/search", {q, count: +document.getElementById("s-count").value||10});
+  if(!res.success){ tb.innerHTML = `<tr><td colspan="4" class="muted">搜索失败：${esc(res.message||"")}</td></tr>`; return; }
+  tb.innerHTML = rowsHtml(pickMsgs(res.data));
+}
+
+/* ===== 设置 ===== */
+async function loadSettings(){
+  const res = await get("/admins");
+  document.getElementById("admins-text").value = (res.data&&res.data.admins||[]).join("\n");
+  const cfg = await get("/config");
+  document.getElementById("cfg-limit").value = cfg.data&&cfg.data.mail_list_limit || 10;
+}
+async function saveAdmins(){
+  const res = await post("/admins", {admins: document.getElementById("admins-text").value});
+  toast(res.message||"", res.success);
+}
+async function saveConfig(){
+  const res = await post("/config", {mail_list_limit: +document.getElementById("cfg-limit").value||10});
+  toast(res.message||"", res.success);
+}
+
+loadUsers();
+loadMails();
+</script>
+</body>
+</html>
