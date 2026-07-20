@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 import sys
 import time
 from pathlib import Path
@@ -407,20 +408,19 @@ def _login_key(user: str) -> str:
     return user or "__default__"
 
 
-async def _watch_login(key: str, proc: asyncio.subprocess.Process) -> None:
+def _watch_login(key: str, proc: subprocess.Popen) -> None:
+    """后台线程读登录进程输出（用线程而非 asyncio 子进程，兼容 Windows
+    SelectorEventLoop 不支持 asyncio 子进程的情况）。"""
     state = _LOGIN_STATE[key]
     try:
-        while True:
-            line = await proc.stdout.readline()
-            if not line:
-                break
+        for line in iter(proc.stdout.readline, b""):
             text = line.decode("utf-8", "replace").strip()
             if text:
                 state["log"] = (state.get("log") or "") + text + "\n"
                 m = _URL_RE.search(text)
                 if m and not state.get("url"):
                     state["url"] = m.group(0)
-        await proc.wait()
+        proc.wait()
         state["done"] = True
         state["ok"] = proc.returncode == 0
     except Exception as e:
@@ -443,29 +443,31 @@ async def start_auth_login(user: str = "") -> Tuple[bool, str]:
     state: Dict[str, Any] = {"done": False, "ok": False, "url": "", "log": "", "start": time.time()}
     _LOGIN_STATE[key] = state
     try:
-        proc = await asyncio.create_subprocess_exec(
-            cli, "auth", "login",
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.STDOUT,
+        # 用 subprocess.Popen + 后台线程读输出：Windows 下框架可能跑在
+        # SelectorEventLoop，asyncio.create_subprocess_exec 会抛 NotImplementedError
+        proc = subprocess.Popen(
+            [cli, "auth", "login"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
             cwd=str(BASE_DIR),
             env=_cli_env(user),
         )
     except Exception as e:
         state["done"] = True
-        return False, f"启动授权进程失败：{e}"
-    watcher = asyncio.create_task(_watch_login(key, proc))
-    state["task"] = watcher
+        return False, f"启动授权进程失败：{e or type(e).__name__}"
+    watcher = threading.Thread(target=_watch_login, args=(key, proc), daemon=True)
+    watcher.start()
     state["proc"] = proc
 
-    async def _kill_after_timeout():
-        await asyncio.sleep(AUTH_LOGIN_TIMEOUT)
+    def _kill_after_timeout():
+        time.sleep(AUTH_LOGIN_TIMEOUT)
         if not state.get("done"):
             try:
                 proc.kill()
             except Exception:
                 pass
 
-    asyncio.create_task(_kill_after_timeout())
+    threading.Thread(target=_kill_after_timeout, daemon=True).start()
     deadline = time.time() + AUTH_URL_TIMEOUT
     while time.time() < deadline:
         if state.get("url"):

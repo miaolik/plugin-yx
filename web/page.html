@@ -163,7 +163,9 @@
 
 <script>
 const API = "/api/ext/agentlymail";
+const TOKEN = new URLSearchParams(window.location.search).get("token") || "";
 let CUR_USER = "";
+function apiUrl(path){ return API + path + (path.includes("?") ? "&" : "?") + "token=" + encodeURIComponent(TOKEN); }
 
 function toast(msg, ok=true){
   const t = document.getElementById("toast");
@@ -171,10 +173,10 @@ function toast(msg, ok=true){
   clearTimeout(t._h); t._h = setTimeout(()=>t.style.display="none", 3500);
 }
 async function post(path, data={}){
-  const r = await fetch(API+path, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({...data, user: CUR_USER})});
+  const r = await fetch(apiUrl(path), {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({user: CUR_USER, ...data})});
   return await r.json();
 }
-async function get(path){ const r = await fetch(API+path); return await r.json(); }
+async function get(path){ const r = await fetch(apiUrl(path)); return await r.json(); }
 function esc(s){ return String(s??"").replace(/[&<>"]/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c])); }
 
 document.querySelectorAll(".tabs button").forEach(b=>{
@@ -262,7 +264,7 @@ async function delAccount(name){
 async function authAccount(name){
   const box = document.getElementById("auth-link-box");
   box.classList.remove("hidden"); box.textContent = `正在为「${name}」获取授权链接…`;
-  const res = await fetch(API+"/auth/login", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({user:name})}).then(r=>r.json());
+  const res = await fetch(apiUrl("/auth/login"), {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({user:name})}).then(r=>r.json());
   if(res.success && res.url){
     box.innerHTML = `槽位「${esc(name)}」授权链接（5 分钟内有效，打开并完成授权后点右侧刷新）：<br>
       <a href="${esc(res.url)}" target="_blank">${esc(res.url)}</a>
@@ -272,7 +274,7 @@ async function authAccount(name){
   }
 }
 async function logoutAccount(name){
-  const res = await fetch(API+"/auth/logout", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({user:name})}).then(r=>r.json());
+  const res = await fetch(apiUrl("/auth/logout"), {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({user:name})}).then(r=>r.json());
   toast(res.message||"", res.success);
   loadAccounts(); refreshTopStatus();
 }
