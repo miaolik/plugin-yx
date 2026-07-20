@@ -537,8 +537,10 @@ def _msg_payload(data: Any) -> Dict[str, Any]:
 
 
 def _messages_of(data: Any) -> List[Dict[str, Any]]:
+    if isinstance(data, list):
+        return [x for x in data if isinstance(x, dict)]
     payload = _msg_payload(data)
-    for key in ("messages", "items", "list"):
+    for key in ("data", "messages", "items", "list"):
         arr = payload.get(key)
         if isinstance(arr, list):
             return [x for x in arr if isinstance(x, dict)]
@@ -551,8 +553,8 @@ def _fmt_mail_line(i: int, msg: Dict[str, Any]) -> str:
     sender = msg.get("from") or msg.get("sender") or {}
     if isinstance(sender, dict):
         sender = sender.get("email") or sender.get("address") or sender.get("name") or ""
-    date = str(msg.get("date") or msg.get("time") or msg.get("received_at") or "")[:19]
-    unread = "🔵" if msg.get("is_unread") or msg.get("unread") else "⚪"
+    date = str(msg.get("created_at") or msg.get("date") or msg.get("time") or msg.get("received_at") or "")[:19]
+    unread = "🔵" if msg.get("is_unread") or msg.get("unread") or msg.get("is_read") is False else "⚪"
     return f"{i}. {unread} {subject}\n   {sender}｜{date}\n   ID: {mid}"
 
 
@@ -587,7 +589,7 @@ async def read_mail(mail_id: str, user: str = "") -> Tuple[bool, str]:
             (x.get("email") or x.get("address") or "") if isinstance(x, dict) else str(x)
             for x in to
         )
-    date = str(msg.get("date") or msg.get("time") or "")
+    date = str(msg.get("created_at") or msg.get("date") or msg.get("time") or "")
     body = msg.get("body") or msg.get("text") or msg.get("content") or ""
     if isinstance(body, dict):
         body = body.get("text") or body.get("plain") or body.get("html") or ""

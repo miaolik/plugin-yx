@@ -282,6 +282,8 @@ async function logoutAccount(name){
 /* ===== 邮件列表 / 详情 ===== */
 function pickMsgs(data){
   const p = data&&data.data ? data.data : (data||{});
+  if(Array.isArray(p)) return p;
+  if(Array.isArray(p.data)) return p.data;
   return p.messages || p.items || p.list || [];
 }
 function sender(m){
@@ -293,10 +295,10 @@ function rowsHtml(msgs, clickable=true){
   if(!msgs.length) return '<tr><td colspan="4" class="muted">（没有邮件）</td></tr>';
   return msgs.map(m=>{
     const id = m.message_id || m.id || "";
-    const unread = (m.is_unread||m.unread) ? "🔵" : "⚪";
+    const unread = (m.is_unread||m.unread||m.is_read===false) ? "🔵" : "⚪";
     return `<tr class="${clickable?"clickable":""}" onclick="openMail('${esc(id)}')">
       <td>${unread}</td><td>${esc(m.subject||"(无主题)")}</td>
-      <td>${esc(sender(m))}</td><td class="muted">${esc(String(m.date||m.time||m.received_at||"").slice(0,19))}</td></tr>`;
+      <td>${esc(sender(m))}</td><td class="muted">${esc(String(m.created_at||m.date||m.time||m.received_at||"").slice(0,19))}</td></tr>`;
   }).join("");
 }
 async function loadMails(){
@@ -320,7 +322,7 @@ async function openMail(id){
   const m = p.message || p;
   document.getElementById("mail-subject").textContent = m.subject || "(无主题)";
   let to = m.to||[]; if(Array.isArray(to)) to = to.map(x=>typeof x==="object"?(x.email||x.address||""):x).join(", ");
-  document.getElementById("mail-meta").textContent = `发件人：${sender(m)}　收件人：${to}　时间：${m.date||m.time||""}　ID：${CUR_MAIL_ID}`;
+  document.getElementById("mail-meta").textContent = `发件人：${sender(m)}　收件人：${to}　时间：${m.created_at||m.date||m.time||""}　ID：${CUR_MAIL_ID}`;
   let body = m.body || m.text || m.content || "";
   if(typeof body === "object" && body) body = body.text || body.plain || body.html || "";
   document.getElementById("mail-body").textContent = String(body).replace(/<[^>]+>/g, "");
