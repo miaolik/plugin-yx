@@ -1,4 +1,0 @@
-cli_timeout: 60
-auth_timeout: 300
-mail_list_limit: 20
-owner_only: true
