@@ -513,6 +513,42 @@ async def get_me(user: str = "") -> Tuple[bool, Any, str]:
     return ok, data, err
 
 
+# ==================== MD 消息排版 ====================
+# 聊天消息统一用原生 Markdown（msg_type=2）发送，列表/详情用表格一行一条，
+# 配合按钮快捷操作：btn_send 点击直接发送指令，btn_fill 点击填入输入框。
+
+def _md_cell(value: Any) -> str:
+    return str(value if value is not None else "").replace("|", "｜").replace("\n", " ").strip()
+
+
+def md_table(headers: List[str], rows: List[List[Any]]) -> str:
+    lines = ["|" + "|".join(_md_cell(h) for h in headers) + "|",
+             "|" + "|".join(["---"] * len(headers)) + "|"]
+    lines += ["|" + "|".join(_md_cell(c) for c in row) + "|" for row in rows]
+    return "\n".join(lines)
+
+
+def btn_send(text: str, command: str) -> Dict[str, Any]:
+    """点击后以用户身份直接发送指令。"""
+    return {"text": text, "data": command, "type": 2, "enter": True}
+
+
+def btn_fill(text: str, command: str) -> Dict[str, Any]:
+    """点击后把指令填入输入框，用户补充内容后发送。"""
+    return {"text": text, "data": command, "type": 2}
+
+
+def chunk_buttons(buttons: List[Dict[str, Any]], per_row: int = 4) -> List[List[Dict[str, Any]]]:
+    return [buttons[i:i + per_row] for i in range(0, len(buttons), per_row)]
+
+
+async def reply_md(event, text: str, buttons: Optional[List[List[Dict[str, Any]]]] = None) -> None:
+    kwargs: Dict[str, Any] = {"msg_type": 2}
+    if buttons:
+        kwargs["buttons"] = buttons
+    await event.reply(text, **kwargs)
+
+
 # ==================== 邮件业务 ====================
 
 def _fmt_size(n: Any) -> str:
@@ -558,7 +594,21 @@ def _fmt_mail_line(i: int, msg: Dict[str, Any]) -> str:
     return f"{i}. {unread} {subject}\n   {sender}｜{date}\n   ID: {mid}"
 
 
-async def list_mails(count: int = 10, folder: str = "inbox", user: str = "") -> Tuple[bool, str]:
+def _mail_brief(msg: Dict[str, Any]) -> Dict[str, str]:
+    sender = msg.get("from") or msg.get("sender") or {}
+    if isinstance(sender, dict):
+        sender = sender.get("email") or sender.get("address") or sender.get("name") or ""
+    return {
+        "id": str(msg.get("message_id") or msg.get("id") or ""),
+        "subject": str(msg.get("subject") or "(无主题)"),
+        "sender": str(sender or ""),
+        "date": str(msg.get("created_at") or msg.get("date") or msg.get("time") or msg.get("received_at") or "")[:19],
+        "unread": "🔵" if msg.get("is_unread") or msg.get("unread") or msg.get("is_read") is False else "⚪",
+    }
+
+
+async def fetch_mails(count: int = 10, folder: str = "inbox", user: str = "") -> Tuple[bool, Any]:
+    """拉取邮件列表。成功返回 (True, [邮件dict])，失败 (False, 错误信息)。"""
     count = min(max(int(count or 10), 1), 50)
     args = ["message", "+list", "--limit", str(count)]
     if folder and folder != "inbox":
@@ -566,30 +616,33 @@ async def list_mails(count: int = 10, folder: str = "inbox", user: str = "") -> 
     ok, data, err = await _cli_json(args, user)
     if not ok:
         return False, err
-    msgs = _messages_of(data)
-    if not msgs:
+    return True, _messages_of(data)
+
+
+async def list_mails(count: int = 10, folder: str = "inbox", user: str = "") -> Tuple[bool, str]:
+    ok, res = await fetch_mails(count, folder, user)
+    if not ok:
+        return False, res
+    if not res:
         return True, "（没有邮件）"
-    lines = [_fmt_mail_line(i + 1, m) for i, m in enumerate(msgs)]
+    lines = [_fmt_mail_line(i + 1, m) for i, m in enumerate(res)]
     return True, "\n".join(lines)
 
 
-async def read_mail(mail_id: str, user: str = "") -> Tuple[bool, str]:
+async def fetch_mail(mail_id: str, user: str = "") -> Tuple[bool, Any]:
+    """读取单封邮件。成功返回 (True, 字段dict)，失败 (False, 错误信息)。"""
     ok, data, err = await _cli_json(["message", "+read", "--id", mail_id], user)
     if not ok:
         return False, err
     payload = _msg_payload(data)
     msg = payload.get("message") if isinstance(payload.get("message"), dict) else payload
-    subject = str(msg.get("subject") or "(无主题)")
-    sender = msg.get("from") or msg.get("sender") or ""
-    if isinstance(sender, dict):
-        sender = sender.get("email") or sender.get("address") or sender.get("name") or ""
+    brief = _mail_brief(msg)
     to = msg.get("to") or []
     if isinstance(to, list):
         to = ", ".join(
             (x.get("email") or x.get("address") or "") if isinstance(x, dict) else str(x)
             for x in to
         )
-    date = str(msg.get("created_at") or msg.get("date") or msg.get("time") or "")
     body = msg.get("body") or msg.get("text") or msg.get("content") or ""
     if isinstance(body, dict):
         body = body.get("text") or body.get("plain") or body.get("html") or ""
@@ -597,13 +650,25 @@ async def read_mail(mail_id: str, user: str = "") -> Tuple[bool, str]:
     if len(body) > 1500:
         body = body[:1500] + "\n……（正文过长已截断，完整内容请到 Web 面板查看）"
     atts = msg.get("attachments") or []
-    att_lines = ""
+    att_text = ""
     if isinstance(atts, list) and atts:
-        att_lines = "\n📎 附件：" + "、".join(
+        att_text = "、".join(
             f"{a.get('name') or a.get('filename') or a.get('attachment_id') or ''}({_fmt_size(a.get('size'))})"
             for a in atts if isinstance(a, dict)
         )
-    return True, f"主题：{subject}\n发件人：{sender}\n收件人：{to}\n时间：{date}{att_lines}\n{'-' * 20}\n{body}"
+    brief.update({"id": brief["id"] or str(mail_id), "to": str(to or ""),
+                  "date": str(msg.get("created_at") or msg.get("date") or msg.get("time") or ""),
+                  "body": body, "attachments": att_text})
+    return True, brief
+
+
+async def read_mail(mail_id: str, user: str = "") -> Tuple[bool, str]:
+    ok, res = await fetch_mail(mail_id, user)
+    if not ok:
+        return False, res
+    att_lines = f"\n📎 附件：{res['attachments']}" if res["attachments"] else ""
+    return True, (f"主题：{res['subject']}\n发件人：{res['sender']}\n收件人：{res['to']}\n"
+                  f"时间：{res['date']}{att_lines}\n{'-' * 20}\n{res['body']}")
 
 
 async def _two_phase(args: List[str], user: str = "") -> Tuple[bool, str]:
@@ -641,15 +706,22 @@ async def reply_mail(mail_id: str, body: str, reply_all: bool = False, user: str
     return await _two_phase(args, user)
 
 
-async def search_mail(keyword: str, count: int = 10, user: str = "") -> Tuple[bool, str]:
+async def fetch_search(keyword: str, count: int = 10, user: str = "") -> Tuple[bool, Any]:
+    """搜索邮件。成功返回 (True, [邮件dict])，失败 (False, 错误信息)。"""
     count = min(max(int(count or 10), 1), 50)
     ok, data, err = await _cli_json(["message", "+search", "--q", keyword, "--limit", str(count)], user)
     if not ok:
         return False, err
-    msgs = _messages_of(data)
-    if not msgs:
+    return True, _messages_of(data)
+
+
+async def search_mail(keyword: str, count: int = 10, user: str = "") -> Tuple[bool, str]:
+    ok, res = await fetch_search(keyword, count, user)
+    if not ok:
+        return False, res
+    if not res:
         return True, "（没有匹配的邮件）"
-    lines = [_fmt_mail_line(i + 1, m) for i, m in enumerate(msgs)]
+    lines = [_fmt_mail_line(i + 1, m) for i, m in enumerate(res)]
     return True, "\n".join(lines)
 
 
@@ -658,66 +730,86 @@ async def search_mail(keyword: str, count: int = 10, user: str = "") -> Tuple[bo
 FOLDER_ALIAS = {"收件箱": "inbox", "已发送": "sent", "回收站": "trash", "垃圾邮件": "spam",
                 "inbox": "inbox", "sent": "sent", "trash": "trash", "spam": "spam"}
 
-HELP_TEXT = """【Agently 邮箱管理指令】
-📮 账号（多账号槽位，登录态按槽位隔离）
-· 邮箱添加账号 名称 —— 创建账号槽位
-· 邮箱切换账号 名称 / 邮箱删除账号 名称
-· 邮箱账号列表 —— 查看全部槽位与登录状态
-📮 授权
-· 邮箱授权 —— 获取授权链接（作用于当前槽位）
-· 邮箱状态 —— 查看当前槽位登录状态与邮箱地址
-· 邮箱退出 —— 退出当前槽位登录
-📮 邮件
-· 邮件列表 [数量] [收件箱/已发送/回收站/垃圾邮件]
-· 读邮件 邮件ID
-· 发邮件 收件人|主题|正文（多收件人用逗号分隔）
-· 回邮件 邮件ID|正文
-· 搜邮件 关键词
-📮 通知与定时
-· 邮件通知 开启/关闭 —— 新邮件私聊通知全部管理员（默认开启）
-· 回复（换行）内容 —— 快速回复最近一封通知的邮件
-· 定时邮件添加 分 时 日 月 周|收件人|主题|正文
-· 定时邮件列表 / 定时邮件删除 序号
-⚠️ 全部指令仅插件管理员可用；后台「Agently 邮箱」面板支持可视化操作"""
+HELP_TEXT = "# 📨 Agently 邮箱管理\n" + md_table(
+    ["指令", "说明"],
+    [
+        ["邮箱添加账号 名称", "创建账号槽位（登录态按槽位隔离）"],
+        ["邮箱切换账号 / 邮箱删除账号 名称", "切换 / 删除槽位"],
+        ["邮箱账号列表", "全部槽位与登录状态"],
+        ["邮箱授权 / 邮箱状态 / 邮箱退出", "授权链接 / 登录状态 / 退出登录"],
+        ["邮件列表 [数量] [文件夹]", "收件箱/已发送/回收站/垃圾邮件"],
+        ["读邮件 邮件ID", "查看邮件详情（列表按钮可直达）"],
+        ["发邮件 收件人｜主题｜正文", "多收件人用逗号分隔"],
+        ["回邮件 邮件ID｜正文", "回复指定邮件"],
+        ["搜邮件 关键词", "关键词搜索"],
+        ["邮件通知 开启/关闭", "新邮件私聊通知管理员（默认开启）"],
+        ["回复（换行）内容", "快速回复最近一封通知的邮件"],
+        ["定时邮件添加 分 时 日 月 周｜收件人｜主题｜正文", "Cron 定时发信"],
+        ["定时邮件列表 / 定时邮件删除 序号", "管理定时任务"],
+    ],
+) + "\n\n> ⚠️ 全部指令仅插件管理员可用；后台「Agently 邮箱」面板支持可视化操作"
+
+HELP_BUTTONS = [
+    [btn_send("📩 邮件列表", "邮件列表"), btn_send("📮 邮箱状态", "邮箱状态"),
+     btn_send("👥 账号列表", "邮箱账号列表")],
+    [btn_fill("✉️ 发邮件", "发邮件 "), btn_fill("🔍 搜邮件", "搜邮件 "),
+     btn_send("⏰ 定时邮件", "定时邮件列表")],
+]
 
 
 @admin_handler(r"^邮箱帮助$", ignore_at_check=True)
 async def cmd_help(event, match):
-    await event.reply(HELP_TEXT)
+    await reply_md(event, HELP_TEXT, HELP_BUTTONS)
+
+
+async def _reply_result(event, ok: bool, msg: str,
+                        buttons: Optional[List[List[Dict[str, Any]]]] = None) -> None:
+    await reply_md(event, ("✅ " if ok else "❌ ") + msg, buttons)
 
 
 @admin_handler(r"^邮箱添加账号\s*(\S+)$", ignore_at_check=True)
 async def cmd_add_user(event, match):
     ok, msg = add_user(match.group(1))
-    await event.reply(("✅ " if ok else "❌ ") + msg)
+    await _reply_result(event, ok, msg,
+                        [[btn_send("👥 账号列表", "邮箱账号列表"), btn_send("🔑 邮箱授权", "邮箱授权")]] if ok else None)
 
 
 @admin_handler(r"^邮箱删除账号\s*(\S+)$", ignore_at_check=True)
 async def cmd_remove_user(event, match):
     ok, msg = remove_user(match.group(1))
-    await event.reply(("✅ " if ok else "❌ ") + msg)
+    await _reply_result(event, ok, msg,
+                        [[btn_send("👥 账号列表", "邮箱账号列表")]] if ok else None)
 
 
 @admin_handler(r"^邮箱切换账号\s*(\S+)$", ignore_at_check=True)
 async def cmd_switch_user(event, match):
     ok, msg = switch_user(match.group(1))
-    await event.reply(("✅ " if ok else "❌ ") + msg)
+    await _reply_result(event, ok, msg,
+                        [[btn_send("📮 邮箱状态", "邮箱状态"), btn_send("📩 邮件列表", "邮件列表")]] if ok else None)
 
 
 @admin_handler(r"^邮箱账号列表$", ignore_at_check=True)
 async def cmd_list_users(event, match):
     data = _load_users()
     if not data["users"]:
-        await event.reply("暂无账号槽位，发送「邮箱添加账号 名称」创建（如：邮箱添加账号 主邮箱）")
+        await reply_md(event, "暂无账号槽位，发送「邮箱添加账号 名称」创建（如：邮箱添加账号 主邮箱）",
+                       [[btn_fill("➕ 添加账号", "邮箱添加账号 ")]])
         return
-    lines = []
+    rows = []
+    switch_btns = []
     for name in data["users"]:
         status = await get_auth_status(name)
-        mark = "✅已登录" if status["logged_in"] else "⚪未登录"
-        email = data["emails"].get(name, "")
-        cur = "👉" if name == data["current"] else "　"
-        lines.append(f"{cur}{name}｜{mark}{f'｜{email}' if email else ''}")
-    await event.reply("【邮箱账号槽位】\n" + "\n".join(lines) + "\n\n用「邮箱切换账号 名称」切换")
+        mark = "✅ 已登录" if status["logged_in"] else "⚪ 未登录"
+        cur = "👉 当前" if name == data["current"] else ""
+        rows.append([name, mark, data["emails"].get(name, "") or "—", cur])
+        if name != data["current"]:
+            switch_btns.append(btn_send(f"⇄ {name}", f"邮箱切换账号 {name}"))
+    text = "# 👥 邮箱账号槽位\n" + md_table(["槽位", "状态", "邮箱", "当前"], rows) + \
+           "\n\n> 点按钮切换槽位，或发「邮箱切换账号 名称」"
+    buttons = chunk_buttons(switch_btns[:8], 4)
+    buttons.append([btn_fill("➕ 添加账号", "邮箱添加账号 "), btn_send("🔑 邮箱授权", "邮箱授权"),
+                    btn_send("📮 邮箱状态", "邮箱状态")])
+    await reply_md(event, text, buttons)
 
 
 @admin_handler(r"^邮箱授权(\s*单账号)?$", ignore_at_check=True)
@@ -725,16 +817,20 @@ async def cmd_auth(event, match):
     current = get_current_user()
     force_single = bool(match.group(1))
     if not current and not force_single:
-        await event.reply("还没有账号槽位，请先「邮箱添加账号 名称」创建（多账号登录态按槽位隔离）；"
-                          "如只用一个邮箱，可发送「邮箱授权 单账号」直接登录")
+        await reply_md(event,
+                       "还没有账号槽位，请先「邮箱添加账号 名称」创建（多账号登录态按槽位隔离）；"
+                       "如只用一个邮箱，可发送「邮箱授权 单账号」直接登录",
+                       [[btn_fill("➕ 添加账号", "邮箱添加账号 "), btn_send("🔑 单账号授权", "邮箱授权 单账号")]])
         return
     ok, msg = await start_auth_login(current)
     if ok:
         slot = f"（槽位：{current}）" if current else ""
-        await event.reply(f"✅ 请打开以下链接完成邮箱授权{slot}：\n{msg}\n"
-                          f"授权完成后发送「邮箱状态」确认是否登录成功（链接 {AUTH_LOGIN_TIMEOUT // 60} 分钟内有效）")
+        await reply_md(event,
+                       f"✅ 请打开以下链接完成邮箱授权{slot}：\n{msg}\n"
+                       f"> 授权完成后点「邮箱状态」确认是否登录成功（链接 {AUTH_LOGIN_TIMEOUT // 60} 分钟内有效）",
+                       [[{"text": "🔗 打开授权页", "link": msg}, btn_send("📮 邮箱状态", "邮箱状态")]])
     else:
-        await event.reply(f"❌ 授权启动失败：{msg}")
+        await reply_md(event, f"❌ 授权启动失败：{msg}")
 
 
 @admin_handler(r"^邮箱状态$", ignore_at_check=True)
@@ -745,16 +841,21 @@ async def cmd_status(event, match):
     if status["logged_in"]:
         ok, data, err = await get_me(current)
         email = _load_users()["emails"].get(current, "") if current else ""
-        detail = ""
         if ok:
             payload = _msg_payload(data)
             email = str(payload.get("email") or payload.get("address") or email or "")
-            detail = f"\n邮箱：{email}" if email else ""
-        await event.reply(f"✅ {slot}已登录{detail}")
+        rows = [["槽位", current or "（单账号）"], ["状态", "✅ 已登录"]]
+        if email:
+            rows.append(["邮箱", email])
+        await reply_md(event, "# 📮 邮箱状态\n" + md_table(["项目", "内容"], rows),
+                       [[btn_send("📩 邮件列表", "邮件列表"), btn_fill("✉️ 发邮件", "发邮件 "),
+                         btn_send("👥 账号列表", "邮箱账号列表")]])
     elif status["login_pending"]:
-        await event.reply(f"⏳ {slot}授权进行中，请在浏览器完成授权后再查询")
+        await reply_md(event, f"⏳ {slot}授权进行中，请在浏览器完成授权后再查询",
+                       [[btn_send("🔄 再查一次", "邮箱状态")]])
     else:
-        await event.reply(f"⚪ {slot}未登录，发送「邮箱授权」获取授权链接")
+        await reply_md(event, f"⚪ {slot}未登录，发送「邮箱授权」获取授权链接",
+                       [[btn_send("🔑 邮箱授权", "邮箱授权")]])
 
 
 @admin_handler(r"^邮箱退出$", ignore_at_check=True)
@@ -762,55 +863,100 @@ async def cmd_logout(event, match):
     current = get_current_user()
     ok, _, err = await _cli_json(["auth", "logout"], current)
     slot = f"（槽位：{current}）" if current else ""
-    await event.reply(f"✅ 已退出登录{slot}" if ok else f"❌ 退出失败：{err}")
+    await reply_md(event, f"✅ 已退出登录{slot}" if ok else f"❌ 退出失败：{err}",
+                   [[btn_send("🔑 重新授权", "邮箱授权"), btn_send("👥 账号列表", "邮箱账号列表")]] if ok else None)
+
+
+def _mail_table_message(title: str, msgs: List[Dict[str, Any]], refresh_cmd: str) -> Tuple[str, List[List[Dict[str, Any]]]]:
+    """邮件列表 → MD 表格（一行一封）+ 按钮（点序号直达详情）。"""
+    briefs = [_mail_brief(m) for m in msgs]
+    rows = [[i, b["unread"], b["subject"][:30], b["sender"], b["date"]]
+            for i, b in enumerate(briefs, 1)]
+    text = f"# {title}\n" + md_table(["#", "状态", "主题", "发件人", "时间"], rows) + \
+           "\n\n> 点序号按钮看详情；回复用详情里的「回复此邮件」按钮"
+    read_btns = [btn_send(f"📄 {i}", f"读邮件 {b['id']}")
+                 for i, b in enumerate(briefs, 1) if b["id"]][:10]
+    buttons = chunk_buttons(read_btns, 5)
+    buttons.append([btn_send("🔄 刷新", refresh_cmd), btn_fill("✉️ 发邮件", "发邮件 "),
+                    btn_fill("🔍 搜邮件", "搜邮件 ")])
+    return text, buttons
 
 
 @admin_handler(r"^邮件列表(?:\s+(\d+))?(?:\s+(\S+))?$", ignore_at_check=True)
 async def cmd_list(event, match):
     num = int(match.group(1) or mail_list_limit())
     folder = FOLDER_ALIAS.get((match.group(2) or "").strip(), "inbox")
-    ok, res = await list_mails(num, folder, get_current_user())
+    ok, res = await fetch_mails(num, folder, get_current_user())
     name = next((k for k, v in FOLDER_ALIAS.items() if v == folder and not k.isascii()), folder)
-    await event.reply(f"📩 {name}最新 {num} 封：\n{res}" if ok else f"❌ 获取列表失败：{res}")
+    if not ok:
+        await reply_md(event, f"❌ 获取列表失败：{res}")
+        return
+    if not res:
+        await reply_md(event, f"📩 {name}没有邮件",
+                       [[btn_send("🔄 刷新", f"邮件列表 {num} {name}"), btn_fill("✉️ 发邮件", "发邮件 ")]])
+        return
+    text, buttons = _mail_table_message(f"📩 {name}（最新 {len(res)} 封）", res, f"邮件列表 {num} {name}")
+    await reply_md(event, text, buttons)
 
 
 @admin_handler(r"^读邮件\s*(\S+)$", ignore_at_check=True)
 async def cmd_read(event, match):
-    ok, res = await read_mail(match.group(1), get_current_user())
-    await event.reply(f"📄 {res}" if ok else f"❌ 读取失败：{res}")
+    ok, res = await fetch_mail(match.group(1), get_current_user())
+    if not ok:
+        await reply_md(event, f"❌ 读取失败：{res}")
+        return
+    rows = [["发件人", res["sender"]], ["收件人", res["to"]], ["时间", res["date"]]]
+    if res["attachments"]:
+        rows.append(["📎 附件", res["attachments"]])
+    text = (f"# 📄 {res['subject']}\n" + md_table(["项目", "内容"], rows) +
+            "\n\n" + (res["body"] or "（无正文）"))
+    await reply_md(event, text, [
+        [btn_fill("↩️ 回复此邮件", f"回邮件 {res['id']}|"), btn_send("📩 返回列表", "邮件列表")],
+    ])
 
 
 @admin_handler(r"^发邮件\s+(.+)$", ignore_at_check=True)
 async def cmd_send(event, match):
     parts = match.group(1).split("|")
     if len(parts) < 3:
-        await event.reply("⚠️ 格式：发邮件 收件人|主题|正文（多收件人用逗号分隔）")
+        await reply_md(event, "⚠️ 格式：发邮件 收件人｜主题｜正文（多收件人用逗号分隔）",
+                       [[btn_fill("✉️ 发邮件", "发邮件 ")]])
         return
     to = [x.strip() for x in parts[0].replace("，", ",").split(",") if x.strip()]
     subject, body = parts[1].strip(), "|".join(parts[2:]).strip()
     if not to or not subject or not body:
-        await event.reply("⚠️ 收件人、主题、正文都不能为空")
+        await reply_md(event, "⚠️ 收件人、主题、正文都不能为空")
         return
     ok, res = await send_mail(to, subject, body, user=get_current_user())
-    await event.reply(f"✅ {res}" if ok else f"❌ 发送失败：{res}")
+    await reply_md(event, f"✅ {res}" if ok else f"❌ 发送失败：{res}",
+                   [[btn_send("📤 已发送列表", "邮件列表 10 已发送")]] if ok else None)
 
 
 @admin_handler(r"^回邮件\s+(.+)$", ignore_at_check=True)
 async def cmd_reply(event, match):
     parts = match.group(1).split("|")
     if len(parts) < 2:
-        await event.reply("⚠️ 格式：回邮件 邮件ID|正文")
+        await reply_md(event, "⚠️ 格式：回邮件 邮件ID｜正文")
         return
     mail_id, body = parts[0].strip(), "|".join(parts[1:]).strip()
     if not mail_id or not body:
-        await event.reply("⚠️ 邮件ID 和正文都不能为空")
+        await reply_md(event, "⚠️ 邮件ID 和正文都不能为空")
         return
     ok, res = await reply_mail(mail_id, body, user=get_current_user())
-    await event.reply(f"✅ {res}" if ok else f"❌ 回复失败：{res}")
+    await reply_md(event, f"✅ {res}" if ok else f"❌ 回复失败：{res}",
+                   [[btn_send("📩 邮件列表", "邮件列表")]] if ok else None)
 
 
 @admin_handler(r"^搜邮件\s+(.+)$", ignore_at_check=True)
 async def cmd_search(event, match):
     keyword = match.group(1).strip()
-    ok, res = await search_mail(keyword, mail_list_limit(), get_current_user())
-    await event.reply(f"🔍 关键词「{keyword}」搜索结果：\n{res}" if ok else f"❌ 搜索失败：{res}")
+    ok, res = await fetch_search(keyword, mail_list_limit(), get_current_user())
+    if not ok:
+        await reply_md(event, f"❌ 搜索失败：{res}")
+        return
+    if not res:
+        await reply_md(event, f"🔍 关键词「{keyword}」没有匹配的邮件",
+                       [[btn_fill("🔍 换个关键词", "搜邮件 "), btn_send("📩 邮件列表", "邮件列表")]])
+        return
+    text, buttons = _mail_table_message(f"🔍 搜索「{keyword}」（{len(res)} 封）", res, f"搜邮件 {keyword}")
+    await reply_md(event, text, buttons)
