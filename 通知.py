@@ -31,9 +31,13 @@ from .邮箱 import (
     _resolve_cli,
     _write_json_file,
     admin_handler,
+    btn_fill,
+    btn_send,
     get_current_user,
     load_config,
+    md_table,
     reply_mail,
+    reply_md,
     save_config,
     send_mail,
 )
@@ -74,13 +78,19 @@ def set_notify_enabled(value: bool) -> None:
     save_config(cfg)
 
 
-async def _dm_admins(text: str) -> None:
+async def _dm_admins(text: str, buttons: Optional[List[List[Dict[str, Any]]]] = None,
+                     md: bool = False) -> None:
     sender = _get_sender()
     if not sender:
         return
+    kwargs: Dict[str, Any] = {}
+    if md or buttons:
+        kwargs["msg_type"] = 2
+    if buttons:
+        kwargs["buttons"] = buttons
     for admin in _load_admins():
         try:
-            await sender.send_to_user(admin, text)
+            await sender.send_to_user(admin, text, **kwargs)
         except Exception:
             pass
 
@@ -149,20 +159,29 @@ async def _send_attachments_to_admins(msg_id: str, atts: List[Dict[str, Any]], u
 def _slot_label(user: str) -> str:
     return f"｜槽位：{user}" if user else ""
 
-def _mail_notify_text(msg: Dict[str, Any], user: str) -> str:
+def _mail_notify_message(msg: Dict[str, Any], user: str, msg_id: str) -> Tuple[str, List[List[Dict[str, Any]]]]:
+    """新邮件通知 → MD 表格（一行一项区分开）+ 快捷回复按钮。"""
     sender = msg.get("from") or {}
     if isinstance(sender, dict):
         sender = sender.get("email") or sender.get("name") or ""
     subject = str(msg.get("subject") or "(无主题)")
+    date = str(msg.get("created_at") or msg.get("date") or msg.get("time") or "")[:19]
     body = msg.get("body") or msg.get("snippet") or ""
     body = re.sub(r"<[^>]+>", "", str(body)).strip()
     if len(body) > BODY_PREVIEW_LIMIT:
         body = body[:BODY_PREVIEW_LIMIT] + "\n……（正文过长已截断）"
-    return (
-        f"📬 收到新邮件{_slot_label(user)}\n"
-        f"发件人：{sender}\n主题：{subject}\n{'-' * 20}\n{body}\n"
-        f"{'-' * 20}\n💬 发送「回复」+ 回车 + 内容 可快速回信"
-    )
+    rows = [["发件人", sender], ["主题", subject]]
+    if date:
+        rows.append(["时间", date])
+    if user:
+        rows.append(["槽位", user])
+    text = ("# 📬 收到新邮件\n" + md_table(["项目", "内容"], rows) +
+            "\n\n" + (body or "（无正文）") +
+            "\n\n> 💬 点「快速回复」后补充内容，或发「回复」+ 回车 + 内容")
+    buttons = [[btn_fill("💬 快速回复", f"回邮件 {msg_id}|"),
+                btn_send("📄 查看详情", f"读邮件 {msg_id}"),
+                btn_send("📩 邮件列表", "邮件列表")]]
+    return text, buttons
 
 
 async def _handle_watch_line(line: str, user: str) -> None:
@@ -179,7 +198,8 @@ async def _handle_watch_line(line: str, user: str) -> None:
     _LAST_MAIL[user or "__default__"] = msg_id
     if not notify_enabled():
         return
-    await _dm_admins(_mail_notify_text(msg, user))
+    text, buttons = _mail_notify_message(msg, user, msg_id)
+    await _dm_admins(text, buttons, md=True)
     atts = msg.get("attachments")
     if isinstance(atts, list) and atts:
         await _send_attachments_to_admins(msg_id, atts, user)
@@ -237,21 +257,24 @@ async def cmd_quick_reply(event, match):
     user = get_current_user()
     mail_id = _LAST_MAIL.get(user or "__default__", "")
     if not mail_id:
-        await event.reply("⚠️ 暂无可回复的邮件（还没有收到过新邮件通知）")
+        await reply_md(event, "⚠️ 暂无可回复的邮件（还没有收到过新邮件通知）",
+                       [[btn_send("📩 邮件列表", "邮件列表")]])
         return
     body = match.group(1).strip()
     if not body:
-        await event.reply("⚠️ 回复内容不能为空")
+        await reply_md(event, "⚠️ 回复内容不能为空")
         return
     ok, res = await reply_mail(mail_id, body, user=user)
-    await event.reply(f"✅ {res}" if ok else f"❌ 回复失败：{res}")
+    await reply_md(event, f"✅ {res}" if ok else f"❌ 回复失败：{res}",
+                   [[btn_send("📩 邮件列表", "邮件列表")]] if ok else None)
 
 
 @admin_handler(r"^邮件通知\s*(开启|关闭)$", ignore_at_check=True)
 async def cmd_notify_toggle(event, match):
     enable = match.group(1) == "开启"
     set_notify_enabled(enable)
-    await event.reply(f"✅ 新邮件私聊通知已{'开启' if enable else '关闭'}")
+    await reply_md(event, f"✅ 新邮件私聊通知已{'开启' if enable else '关闭'}",
+                   [[btn_send(f"⇄ 点此{'关闭' if enable else '开启'}", f"邮件通知 {'关闭' if enable else '开启'}")]])
 
 
 # ==================== 5 段 Cron ====================
@@ -368,31 +391,36 @@ async def _scheduler_loop() -> None:
 async def cmd_schedule_add(event, match):
     parts = match.group(1).split("|")
     if len(parts) < 4:
-        await event.reply("⚠️ 格式：定时邮件添加 分 时 日 月 周|收件人|主题|正文\n"
+        await reply_md(event, "⚠️ 格式：定时邮件添加 分 时 日 月 周｜收件人｜主题｜正文\n"
                           "例：定时邮件添加 0 9 * * 1-5|a@qq.com|早报|该起床了")
         return
     cron = parts[0].strip()
     to = [x.strip() for x in parts[1].replace("，", ",").split(",") if x.strip()]
     subject, body = parts[2].strip(), "|".join(parts[3:]).strip()
     if not to or not subject or not body:
-        await event.reply("⚠️ 收件人、主题、正文都不能为空")
+        await reply_md(event, "⚠️ 收件人、主题、正文都不能为空")
         return
     ok, msg = add_schedule(cron, to, subject, body, get_current_user())
-    await event.reply(("✅ " if ok else "❌ ") + msg)
+    await reply_md(event, ("✅ " if ok else "❌ ") + msg,
+                   [[btn_send("⏰ 定时邮件列表", "定时邮件列表")]] if ok else None)
 
 
 @admin_handler(r"^定时邮件列表$", ignore_at_check=True)
 async def cmd_schedule_list(event, match):
     items = load_schedules()
     if not items:
-        await event.reply("暂无定时邮件，用「定时邮件添加 分 时 日 月 周|收件人|主题|正文」创建")
+        await reply_md(event, "暂无定时邮件，用「定时邮件添加 分 时 日 月 周｜收件人｜主题｜正文」创建",
+                       [[btn_fill("➕ 添加定时邮件", "定时邮件添加 ")]])
         return
-    lines = [
-        f"{i}. {x.get('cron')}{_slot_label(str(x.get('user') or ''))}\n"
-        f"   → {', '.join(x.get('to') or [])}｜{x.get('subject')}"
+    rows = [
+        [i, x.get("cron"), str(x.get("user") or "") or "—",
+         ", ".join(x.get("to") or []), x.get("subject")]
         for i, x in enumerate(items, 1)
     ]
-    await event.reply("【定时邮件】\n" + "\n".join(lines) + "\n\n用「定时邮件删除 序号」删除")
+    text = "# ⏰ 定时邮件\n" + md_table(["#", "Cron", "槽位", "收件人", "主题"], rows) + \
+           "\n\n> 用「定时邮件删除 序号」删除"
+    await reply_md(event, text,
+                   [[btn_fill("➕ 添加", "定时邮件添加 "), btn_fill("🗑 删除", "定时邮件删除 ")]])
 
 
 @admin_handler(r"^定时邮件删除\s*(\d+)$", ignore_at_check=True)
@@ -400,11 +428,13 @@ async def cmd_schedule_remove(event, match):
     idx = int(match.group(1))
     items = load_schedules()
     if not 1 <= idx <= len(items):
-        await event.reply(f"❌ 序号 {idx} 不存在（当前共 {len(items)} 个）")
+        await reply_md(event, f"❌ 序号 {idx} 不存在（当前共 {len(items)} 个）",
+                       [[btn_send("⏰ 定时邮件列表", "定时邮件列表")]])
         return
     removed = items.pop(idx - 1)
     save_schedules(items)
-    await event.reply(f"✅ 已删除定时邮件 #{idx}：{removed.get('cron')} → {', '.join(removed.get('to') or [])}")
+    await reply_md(event, f"✅ 已删除定时邮件 #{idx}：{removed.get('cron')} → {', '.join(removed.get('to') or [])}",
+                   [[btn_send("⏰ 定时邮件列表", "定时邮件列表")]])
 
 
 # ==================== 生命周期 ====================
