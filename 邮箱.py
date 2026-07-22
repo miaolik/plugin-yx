@@ -11,6 +11,7 @@ import functools
 import json
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import threading
@@ -70,6 +71,34 @@ def load_config() -> Dict[str, Any]:
 
 def save_config(data: Dict[str, Any]) -> None:
     _write_json_file(CONFIG_FILE, data)
+
+
+def api_send_enabled() -> bool:
+    return bool(load_config().get("api_send_enabled", False))
+
+
+def api_send_token() -> str:
+    return str(load_config().get("api_send_token") or "")
+
+
+def set_api_send(enabled: bool) -> str:
+    """开关对外发信 API；开启时自动生成密钥（已有则沿用），返回当前密钥。"""
+    cfg = load_config()
+    cfg["api_send_enabled"] = bool(enabled)
+    token = str(cfg.get("api_send_token") or "")
+    if enabled and not token:
+        token = secrets.token_hex(16)
+        cfg["api_send_token"] = token
+    save_config(cfg)
+    return token
+
+
+def regen_api_send_token() -> str:
+    cfg = load_config()
+    token = secrets.token_hex(16)
+    cfg["api_send_token"] = token
+    save_config(cfg)
+    return token
 
 
 def mail_list_limit() -> int:
@@ -746,6 +775,7 @@ HELP_TEXT = "# 📨 Agently 邮箱管理\n" + md_table(
         ["回复（换行）内容", "快速回复最近一封通知的邮件"],
         ["定时邮件添加 分 时 日 月 周｜收件人｜主题｜正文", "Cron 定时发信"],
         ["定时邮件列表 / 定时邮件删除 序号", "管理定时任务"],
+        ["发信API 开启/关闭/状态/重置密钥", "对外发邮件 API（默认关闭）"],
     ],
 ) + "\n\n> ⚠️ 全部指令仅插件管理员可用；后台「Agently 邮箱」面板支持可视化操作"
 
@@ -945,6 +975,37 @@ async def cmd_reply(event, match):
     ok, res = await reply_mail(mail_id, body, user=get_current_user())
     await reply_md(event, f"✅ {res}" if ok else f"❌ 回复失败：{res}",
                    [[btn_send("📩 邮件列表", "邮件列表")]] if ok else None)
+
+
+API_SEND_PATH = "/api/ext/agentlymail/api/send"
+
+
+def _api_send_status_message() -> Tuple[str, List[List[Dict[str, Any]]]]:
+    enabled = api_send_enabled()
+    token = api_send_token()
+    rows = [["状态", "✅ 已开启" if enabled else "⚪ 已关闭"],
+            ["接口", f"POST {API_SEND_PATH}"],
+            ["密钥", token or "（开启后自动生成）"]]
+    text = ("# 🔌 发信 API\n" + md_table(["项目", "内容"], rows) +
+            "\n\n> 外部 POST JSON：to/subject/body（可选 cc/bcc/user/token），"
+            "密钥放 token 字段或 X-API-Token 请求头，返回 JSON 结果")
+    buttons = [[btn_send(f"⇄ 点此{'关闭' if enabled else '开启'}", f"发信API {'关闭' if enabled else '开启'}"),
+                btn_send("🔁 重置密钥", "发信API 重置密钥"),
+                btn_send("🔄 刷新", "发信API 状态")]]
+    return text, buttons
+
+
+@admin_handler(r"^发信API\s*(开启|关闭|状态|重置密钥)$", ignore_at_check=True)
+async def cmd_api_send(event, match):
+    op = match.group(1)
+    if op == "开启":
+        set_api_send(True)
+    elif op == "关闭":
+        set_api_send(False)
+    elif op == "重置密钥":
+        regen_api_send_token()
+    text, buttons = _api_send_status_message()
+    await reply_md(event, text, buttons)
 
 
 @admin_handler(r"^搜邮件\s+(.+)$", ignore_at_check=True)

@@ -38,6 +38,7 @@
 | `回复`（换行）`内容` | 快速回复最近一封通知的邮件（无需邮件ID） |
 | `定时邮件添加 分 时 日 月 周\|收件人\|主题\|正文` | 5 段 Cron 定时发信（如 `0 9 * * 1-5`） |
 | `定时邮件列表` / `定时邮件删除 序号` | 管理定时任务 |
+| `发信API 开启/关闭/状态/重置密钥` | 对外发邮件 API 开关与密钥（默认关闭） |
 
 ### 新邮件通知
 
@@ -46,6 +47,21 @@
 - 图片附件自动以图片形式发送；其它附件自动下载后以文件形式上传；仅有下载链接的超大附件会发送链接。
 - 通知按账号槽位分别监听（`message +watch` 长轮询）；**新增槽位后需重载插件**才会开始监听新槽位。
 - 也可不用按钮：收到通知后直接发送「回复」+ 回车 + 内容即可快速回复最近一封通知的邮件（无需邮件ID）。
+
+### 对外发信 API
+
+聊天发送「发信API 开启」后（自动生成密钥，「发信API 状态」可查），外部程序可免后台登录直接调用发邮件：
+
+```bash
+curl -X POST http://机器人Web地址/api/ext/agentlymail/api/send \
+  -H "Content-Type: application/json" \
+  -H "X-API-Token: 密钥" \
+  -d '{"to": "a@b.com,c@d.com", "subject": "主题", "body": "正文", "user": "槽位名(可选)"}'
+```
+
+- 密钥可放 `X-API-Token` / `Authorization: Bearer` 请求头或 JSON 的 `token` 字段；`to`/`cc`/`bcc` 支持数组或逗号分隔字符串；`user` 不传时用当前槽位。
+- 返回 JSON：`{"success": true, "code": "ok", "message": "已发送（ID: xxx）", "message_id": "xxx"}`；失败时 `success=false`，`code` 为 `disabled`(403)/`unauthorized`(401)/`bad_request`(400)/`send_failed`(500)。
+- API 默认关闭；泄露密钥可发「发信API 重置密钥」重新生成。
 
 ### 多账号登录流程
 

@@ -2,9 +2,11 @@
 # -*- coding: utf-8 -*-
 """Web 管理面板：账号槽位 / 授权 / 收件箱 / 发信 / 搜索 / 管理员配置。
 
-所有路由复用后台登录鉴权。
+除对外发信 API（开关 + 密钥校验）外，所有路由复用后台登录鉴权。
 """
 
+import hmac
+import re
 from typing import Any, Dict
 
 from aiohttp import web
@@ -19,6 +21,8 @@ from .邮箱 import (
     _load_users,
     _save_admins,
     add_user,
+    api_send_enabled,
+    api_send_token,
     get_auth_status,
     get_me,
     list_mails,
@@ -46,6 +50,13 @@ async def _json_body(request: web.Request) -> Dict[str, Any]:
 
 def _user_of(body: Dict[str, Any]) -> str:
     return str(body.get("user") or "").strip()
+
+
+def _addrs_of(body: Dict[str, Any], key: str):
+    raw = body.get(key) or ""
+    if isinstance(raw, list):
+        return [str(x).strip() for x in raw if str(x).strip()]
+    return [x.strip() for x in str(raw).replace("，", ",").split(",") if x.strip()]
 
 
 # ==================== 账号槽位 ====================
@@ -138,19 +149,51 @@ async def api_read(request: web.Request):
 async def api_send(request: web.Request):
     body = await _json_body(request)
 
-    def _addrs(key: str):
-        raw = body.get(key) or ""
-        if isinstance(raw, list):
-            return [str(x).strip() for x in raw if str(x).strip()]
-        return [x.strip() for x in str(raw).replace("，", ",").split(",") if x.strip()]
-
-    to = _addrs("to")
+    to = _addrs_of(body, "to")
     subject = str(body.get("subject") or "").strip()
     content = str(body.get("body") or "").strip()
     if not to or not subject or not content:
         return web.json_response({"success": False, "message": "收件人、主题、正文不能为空"})
-    ok, msg = await send_mail(to, subject, content, _addrs("cc"), _addrs("bcc"), _user_of(body))
+    ok, msg = await send_mail(to, subject, content, _addrs_of(body, "cc"), _addrs_of(body, "bcc"), _user_of(body))
     return web.json_response({"success": ok, "message": msg})
+
+
+# ==================== 对外发信 API（免后台登录，开关 + 密钥校验） ====================
+
+@register_route("POST", "/api/ext/agentlymail/api/send", auth=False)
+async def api_external_send(request: web.Request):
+    """外部发信接口：聊天发「发信API 开启」后可用，密钥放 body.token 或
+    X-API-Token / Authorization: Bearer 请求头，成功返回 message_id。"""
+    if not api_send_enabled():
+        return web.json_response({"success": False, "code": "disabled",
+                                  "message": "发信 API 未开启（管理员发送「发信API 开启」启用）"}, status=403)
+    body = await _json_body(request)
+    expected = api_send_token()
+    provided = str(body.get("token") or request.headers.get("X-API-Token") or "").strip()
+    if not provided:
+        auth_header = str(request.headers.get("Authorization") or "")
+        if auth_header.lower().startswith("bearer "):
+            provided = auth_header[7:].strip()
+    if not expected or not hmac.compare_digest(provided, expected):
+        return web.json_response({"success": False, "code": "unauthorized", "message": "密钥错误或缺失"}, status=401)
+    to = _addrs_of(body, "to")
+    subject = str(body.get("subject") or "").strip()
+    content = str(body.get("body") or "").strip()
+    if not to or not subject or not content:
+        return web.json_response({"success": False, "code": "bad_request",
+                                  "message": "收件人(to)、主题(subject)、正文(body)不能为空"}, status=400)
+    user = _user_of(body)
+    if user and user not in _load_users()["users"]:
+        return web.json_response({"success": False, "code": "bad_request",
+                                  "message": f"账号槽位「{user}」不存在"}, status=400)
+    ok, msg = await send_mail(to, subject, content, _addrs_of(body, "cc"), _addrs_of(body, "bcc"), user)
+    m = re.search(r"ID: (\S+?)）", msg) if ok else None
+    return web.json_response({
+        "success": ok,
+        "code": "ok" if ok else "send_failed",
+        "message": msg,
+        "message_id": m.group(1) if m else "",
+    }, status=200 if ok else 500)
 
 
 @register_route("POST", "/api/ext/agentlymail/reply")
